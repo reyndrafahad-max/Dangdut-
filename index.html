@@ -868,6 +868,18 @@
     <button class="tgl" id="btnOrientLandscape" type="button" aria-pressed="false">🖥️ Landscape 16:9</button>
   </div>
 
+  <div class="row">
+    <button class="tgl" id="tgStar" aria-pressed="true" type="button">⭐ Bintang tetap di panggung</button>
+  </div>
+  <h2>🎧 Musik dari galeri</h2>
+  <p id="galInfo">Belum ada lagu galeri.</p>
+  <div class="row">
+    <button class="act" id="btnGal" type="button">Pilih Lagu</button>
+    <button class="act alt" id="btnGalDel" type="button">Hapus Lagu</button>
+  </div>
+  <div class="row"><label for="galVol">Volume</label><input type="range" id="galVol" min="0" max="100" value="80" style="flex:1"></div>
+  <input type="file" id="galFile" accept="audio/*" multiple hidden>
+
   <h2 id="bridgeTitle">📡 Sambungan otomatis TikTok</h2>
   <p id="bridgeStatus">Belum tersambung</p>
   <div class="row">
@@ -2206,7 +2218,7 @@ function playerSlotPos(i){
 function updatePlayerSeparation(dt){
   if(danceScene) return;
   var list=players.filter(function(p){
-    return !p.entering && !p.clone &&
+    return !p.entering && !p.clone && !p.onStar &&
       p.state==="ready";
   });
   for(var i=0;i<list.length;i++) for(var j=i+1;j<list.length;j++){
@@ -2449,7 +2461,7 @@ function updateTicketEntries(now,dt){
 var exitWalkers=[], lastTurnRotateAt=0;
 var TURN_LIMIT_MS=120000; /* giliran peserta 2 menit saja */
 function turnBusy(p){
-  return !!(p.entering || p.exiting ||
+  return !!(p.entering || p.exiting || p===stageStar || p===nextStar ||
     (typeof danceScene!=="undefined" && danceScene && danceScene.p===p) ||
     (typeof bigGiftScene!=="undefined" && bigGiftScene && bigGiftScene.p===p) ||
     (typeof djSlots!=="undefined" && djSlots.some(function(d){ return d && d.p===p; })));
@@ -5948,6 +5960,7 @@ function updateDJBooth(now,dt){
   });
 }
 function saweranCelebration(p,name,value,giftName){
+  claimStar(p);
   var big=value>=500, mid=value>=100;
   burst(new THREE.Vector3(p.x,2.3,p.z),
     [0xffd75e,0xff2e63,0x4dc3ff,0x2ee66b,0xffffff],
@@ -6089,7 +6102,7 @@ function realFieldCount(){
   return players.filter(function(p){ return !p.npc; }).length;
 }
 function playConcertNext(){
-  if(!concertOn || danceScene) return;
+  if(!concertOn || danceScene || galHas()) return;
   var pool=CONCERT_POOL.filter(function(i){ return i!==concertLastIdx; });
   var idx=pool[Math.floor(Math.random()*pool.length)];
   concertLastIdx=idx;
@@ -6122,6 +6135,7 @@ function updateConcertMusic(){
   }
   if(concertOn && danceScene && concertAudio && !concertAudio.paused)
     concertAudio.pause(); /* lagu gift VIP yang jalan */
+  if(galHas()) return; /* lagu galeri menggantikan musik konser */
   if(concertOn && !danceScene && (!concertAudio || concertAudio.ended))
     playConcertNext(); /* playlist looping terus, lagu berikutnya random */
   else if(concertOn && !danceScene && concertAudio && concertAudio.paused &&
@@ -6150,6 +6164,135 @@ function buildRadio(){
   handle.position.y=0.48; g.add(handle);
   return g;
 }
+/* ===== Bintang panggung: pengirim gift tetap di panggung sampai ada gift berikutnya ===== */
+var stageStar=null, nextStar=null, starStays=true;
+function releaseStar(){
+  var p=stageStar; if(!p) return;
+  stageStar=null; p.onStar=false; detachStageMic(p);
+  if(p.exiting || players.indexOf(p)<0) return;
+  p.x=p.starReturnX; p.z=p.starReturnZ;
+  p.mesh.position.set(p.x,0,p.z); p.mesh.rotation.set(0,Math.PI,0);
+  [p.armL,p.armR,p.legL,p.legR].forEach(function(l){ if(l) l.rotation.set(0,0,0); });
+  if(p.head) p.head.rotation.set(0,0,0);
+}
+function claimStar(p){
+  if(!p) return;
+  releaseStar(); nextStar=p;
+}
+function updateStar(){
+  if(stageStar && (stageStar.exiting || players.indexOf(stageStar)<0)) releaseStar();
+  if(!starStays){ releaseStar(); nextStar=null; return; }
+  var p=nextStar; if(!p) return;
+  if(p.exiting || (players.indexOf(p)<0 && !p.entering)){ nextStar=null; return; }
+  if(danceScene || bigGiftScene || bigGiftQueue.length || danceQueue.length ||
+     p.entering || p.onDJ || djQueue.some(function(d){ return d.p===p; })) return;
+  releaseStar();
+  nextStar=null; stageStar=p; p.onStar=true;
+  p.starReturnX=p.x; p.starReturnZ=p.z;
+  attachStageMic(p);
+  smokeBurst(0,2.6,-36,18,0xffe9a8,1.2);
+  showNarrator("⭐ "+shortName(p.name)+" tetap di panggung sampai ada gift berikutnya!");
+}
+function animateStar(p,now){
+  var u=p.mesh.userData;
+  u.danceBaseY=0;
+  dancePose(p,now/1000,[6,0,3,5,8,10][Math.floor(now/8000)%6],0,false);
+  var o=u.danceOffset||{x:0,z:0};
+  p.mesh.position.set((o.x||0)*0.8, 1.64+p.mesh.position.y, -36+(o.z||0)*0.6);
+}
+
+/* ===== Musik dari galeri (diulang terus, tidak menimpa lagu game) ===== */
+var gal={list:[],i:0,a:null,url:null,vol:0.8,tried:0};
+function galHas(){ return gal.list.length>0; }
+function galLoad(){
+  if(gal.url) URL.revokeObjectURL(gal.url);
+  gal.url=URL.createObjectURL(gal.list[gal.i%gal.list.length]);
+  if(!gal.a){
+    gal.a=new Audio();
+    gal.a.onended=function(){ if(!galHas()) return; gal.i=(gal.i+1)%gal.list.length; galLoad(); gal.tried=0; syncMusic(); };
+  }
+  gal.a.src=gal.url;
+}
+function syncMusic(){
+  var play=galHas() && musicOn && !danceScene && (ttsUnlocked||audioUnlocked);
+  if(gal.a){
+    gal.a.volume=Math.max(0,Math.min(1,gal.vol*(dollSongDucked?0.3:1)));
+    if(!play){ if(!gal.a.paused) gal.a.pause(); }
+    else if(gal.a.paused && performance.now()-gal.tried>800){
+      gal.tried=performance.now();
+      var pr=gal.a.play(); if(pr&&pr.catch) pr.catch(function(){});
+    }
+  }
+  if(galHas() && concertAudio && !concertAudio.paused) concertAudio.pause();
+  if(AC && musicGain){
+    /* nada latar bawaan diam kalau ada lagu lain yang berbunyi */
+    var other=!!danceScene || (gal.a&&!gal.a.paused) || (concertAudio&&!concertAudio.paused);
+    var lv=(!musicOn||other)?0:(dollSongDucked?0.12:0.5);
+    if(Math.abs(musicGain.gain.value-lv)>0.01){
+      musicGain.gain.cancelScheduledValues(AC.currentTime);
+      musicGain.gain.value=lv;
+    }
+  }
+}
+function galDb(mode,fn){
+  try{
+    var r=indexedDB.open("squid_musik",1);
+    r.onupgradeneeded=function(){ r.result.createObjectStore("s"); };
+    r.onsuccess=function(){ fn(r.result.transaction("s",mode).objectStore("s")); };
+  }catch(e){}
+}
+function galInfo(){
+  var el=$("galInfo"); if(!el) return;
+  el.textContent=galHas()?("🎵 "+gal.list.length+" lagu galeri, diputar berulang"):"Belum ada lagu galeri.";
+}
+function galSet(files){
+  if(gal.a){ gal.a.pause(); gal.a.removeAttribute("src"); }
+  gal.list=files; gal.i=0; gal.tried=0;
+  if(files.length) galLoad();
+  galInfo(); syncMusic();
+}
+function galInit(){
+  var pick=$("galFile");
+  $("btnGal").addEventListener("click",function(){ pick.click(); });
+  pick.addEventListener("change",function(){
+    var f=Array.prototype.slice.call(pick.files||[]); if(!f.length) return;
+    ensureAudio(); audioUnlocked=true;
+    galSet(f); galDb("readwrite",function(st){ st.put(f,"files"); });
+    pick.value="";
+  });
+  $("btnGalDel").addEventListener("click",function(){
+    galSet([]); galDb("readwrite",function(st){ st.delete("files"); });
+    if(concertOn && !danceScene) playConcertNext();
+  });
+  var v=$("galVol");
+  try{ var sv=localStorage.getItem("squidGalVol"); if(sv!==null) v.value=sv; }catch(e){}
+  gal.vol=v.value/100;
+  v.addEventListener("input",function(){ gal.vol=v.value/100;
+    try{ localStorage.setItem("squidGalVol",v.value); }catch(e){} syncMusic(); });
+  $("tgStar").addEventListener("click",function(){
+    starStays=!starStays; this.setAttribute("aria-pressed",starStays?"true":"false");
+  });
+  galDb("readonly",function(st){
+    var q=st.get("files"); q.onsuccess=function(){ if(q.result&&q.result.length) galSet(q.result); };
+  });
+}
+
+/* ===== Formasi joget ===== */
+var FORMATION_NAMES=["Lingkaran","Barisan Rapi","Bentuk V","Lingkaran Putar","Ombak","Dua Lingkaran","Blok Depan"];
+function formationSpot(kind,i,n,t){
+  var x,z,a,side=i%2?1:-1,k=Math.floor(i/2);
+  if(kind===1){ x=side*(10.8+(k%3)*1.8); z=-14+Math.floor(k/3)*2.6; return {x:x,z:z,rotY:-side*Math.PI/2}; }
+  if(kind===2){ x=side*(0.9+k*0.68); z=9.6+k*0.85; return {x:x,z:z,rotY:0}; }
+  if(kind===3){ a=i/Math.max(1,n)*Math.PI*2+t*0.45; var r=i%2?1:0.66;
+    x=Math.cos(a)*12.5*r; z=17+Math.sin(a)*7*r; return {x:x,z:z,rotY:Math.atan2(-x,17-z)}; }
+  if(kind===4){ var col=Math.floor(i/3), cols=Math.ceil(n/3);
+    x=-13+26*(cols>1?col/(cols-1):0.5); z=10.5+(i%3)*3.4+Math.sin(col*0.9+t*2.2)*1.3; return {x:x,z:z,rotY:0}; }
+  if(kind===5){ var m=Math.ceil(n/2); a=k/Math.max(1,m)*Math.PI*2-side*t*0.4; var rr=k%2?1:0.55;
+    x=side*(12.4+Math.cos(a)*2.3*rr); z=0+Math.sin(a)*8*rr; return {x:x,z:z,rotY:-side*Math.PI/2}; }
+  x=-10.5+(i%8)*3; z=10+Math.floor(i/8)*2.5; return {x:x,z:z,rotY:0};
+}
+function shuffled(a){ for(var i=a.length-1;i>0;i--){ var j=Math.floor(Math.random()*(i+1)); var x=a[i];a[i]=a[j];a[j]=x; } return a; }
+
 var _lastDanceCamSig="";
 function makeDanceCamPlan(spanSec){
   function sh(a){ for(var i=a.length-1;i>0;i--){ var j=Math.floor(Math.random()*(i+1));
@@ -6162,7 +6305,14 @@ function makeDanceCamPlan(spanSec){
     {focus:"star",move:"orbit",dur:1.35},
     {focus:"player",move:"zoomFast",dur:1.05},
     {focus:"queue",move:"orbit",dur:1.15},
-    {focus:"group",move:"low",dur:1.25}
+    {focus:"group",move:"low",dur:1.25},
+    {focus:"star",move:"closeup",dur:1.2},
+    {focus:"group",move:"sweep",dur:1.35},
+    {focus:"star",move:"crane",dur:1.35},
+    {focus:"group",move:"tilt",dur:1.15},
+    {focus:"star",move:"catwalk",dur:1.3},
+    {focus:"player",move:"closeup",dur:1.0},
+    {focus:"group",move:"spiral",dur:1.4}
   ];
   var plan, sig, tries=0;
   do{
@@ -6193,6 +6343,12 @@ function makeDanceCamPlan(spanSec){
     if(x.move==="top"){ x.rad0=15;x.rad1=19;x.h0=24;x.h1=29;x.fov=50; }
     else if(x.move==="low"){ x.rad0=13;x.rad1=10;x.h0=2.2;x.h1=3.4;x.fov=46; }
     else if(x.move==="zoomFast"){ x.rad0=23;x.rad1=9.5;x.h0=11;x.h1=4.8;x.fov=38; }
+    else if(x.move==="closeup"){ x.rad0=9;x.rad1=7;x.h0=3.6;x.h1=3.2;x.fov=36;x.speed*=0.6; }
+    else if(x.move==="sweep"){ x.rad0=22;x.rad1=22;x.h0=7;x.h1=7;x.fov=44; }
+    else if(x.move==="crane"){ x.rad0=13;x.rad1=20;x.h0=2.4;x.h1=20;x.fov=45; }
+    else if(x.move==="tilt"){ x.rad0=18;x.rad1=14;x.h0=6;x.h1=8;x.fov=46; }
+    else if(x.move==="catwalk"){ x.rad0=24;x.rad1=11;x.h0=5;x.h1=4;x.fov=42; }
+    else if(x.move==="spiral"){ x.rad0=24;x.rad1=10;x.h0=18;x.h1=5;x.fov=46;x.speed=1.6; }
     else { x.rad0=17;x.rad1=13;x.h0=8;x.h1=6;x.fov=43; }
     if(x.focus==="doll"){ x.rad0+=4;x.rad1+=4;x.h0+=2;x.h1+=2; }
     ang+=x.dir*x.speed*x.dur;
@@ -6205,6 +6361,8 @@ function startDanceScene(p,name,giftName,carry,forcedStyle){
     var dup=danceQueue.some(function(q){return q.p===p&&q.giftName===giftName;});
     if(!dup&&danceQueue.length<6) danceQueue.push({p:p,name:name,giftName:giftName,forcedStyle:forcedStyle});
     return; }
+  if(giftName==="Rahasia"){ if(stageStar){ var keep=stageStar; releaseStar(); nextStar=keep; } }
+  else claimStar(p);
   var style=(forcedStyle!=null?forcedStyle:danceStyleOf(giftName));
   window.__lastDanceStyle=style;
   if(!_danceNightSky){ _danceNightSky=new THREE.Color(0x0b1030);
@@ -6385,6 +6543,35 @@ function dancePose(q,t,style,phase,isStar){
     if(q.head){ q.head.rotation.z=psw*0.12; q.head.rotation.x=0.1+Math.abs(Math.sin(pb))*0.15; }
     if(isStar){ q.armR.rotation.x=-2.5; q.armR.rotation.z=0.55; }
     return;
+  }else if(style>=8){
+    var nb=t*6.2, ns=Math.sin(nb), o={x:0,z:0,rot:0}, ny=0;
+    if(style===8){ /* Goyang Ngebor: pinggul memutar, tangan di atas kepala */
+      o={x:Math.cos(t*7)*0.35,z:Math.sin(t*7)*0.35,rot:Math.sin(t*3.5)*0.5};
+      q.mesh.rotation.z=Math.sin(t*7)*0.22; ny=Math.abs(Math.sin(t*7))*0.08;
+      q.armL.rotation.z=-2.75+ns*0.2; q.armR.rotation.z=2.75+ns*0.2;
+      q.armL.rotation.x=-0.2; q.armR.rotation.x=-0.2;
+      q.legL.rotation.z=0.34; q.legR.rotation.z=-0.34; q.legL.rotation.x=0; q.legR.rotation.x=0;
+    }else if(style===9){ /* Lompat Bareng: loncat serempak, sesekali putar penuh */
+      var cyc=t%4;
+      ny=Math.abs(Math.sin(t*4.2))*0.9; q.mesh.rotation.z=0;
+      o.rot=cyc>3?(cyc-3)*Math.PI*2:0;
+      var pump=Math.sin(t*8.4);
+      q.armL.rotation.z=-2.2-pump*0.6; q.armR.rotation.z=2.2+pump*0.6;
+      q.armL.rotation.x=-0.5; q.armR.rotation.x=-0.5;
+      q.legL.rotation.z=0.2+ny*0.3; q.legR.rotation.z=-0.2-ny*0.3; q.legL.rotation.x=0; q.legR.rotation.x=0;
+    }else{ /* Ombak Tangan: lengan bergelombang bergantian antar peserta */
+      var w=Math.max(0,Math.sin(t*3.4-phase*0.45));
+      ny=w*0.25; q.mesh.rotation.z=Math.sin(t*3.4-phase*0.45)*0.12;
+      q.armL.rotation.z=-0.3-w*2.5; q.armR.rotation.z=0.3+w*2.5;
+      q.armL.rotation.x=-0.4; q.armR.rotation.x=-0.4;
+      q.legL.rotation.z=0.22; q.legR.rotation.z=-0.22; q.legL.rotation.x=0; q.legR.rotation.x=0;
+    }
+    q.mesh.position.y=ny;
+    q.mesh.userData.danceOffset=o;
+    q.mesh.rotation.y=(q.mesh.userData.danceBaseY||0)+o.rot;
+    if(q.head){ q.head.rotation.z=ns*0.12; q.head.rotation.x=0.1; }
+    if(isStar){ q.armR.rotation.x=-2.5; q.armR.rotation.z=0.55; }
+    return;
   }else if(style===6){ /* Dangdut: goyang pinggul kiri-kanan, tangan melambai bergantian,
        langkah kecil maju-mundur, bahu ikut goyang */
     var db=t*5.0, dsw=Math.sin(db), dcyc=t%5;
@@ -6562,8 +6749,22 @@ function updateDanceScene(now,dt){
   if(t*1000>=d.dur){ endDanceScene(now); return; }
   /* Lagu dangdut 50 detik: gerakan berganti tiap 10 detik
      Poco Poco -> Dangdut -> Freestyle -> ulangi. */
-  if(d.dur>20000 && d.poseBase>=5)
-    d.poseStyle=5+((d.poseBase-5+Math.floor(t/10))%3);
+  if(!d.poseOrder){
+    d.poseOrder=[d.poseBase].concat(shuffled([0,1,2,3,4,5,6,7,8,9,10]
+      .filter(function(k){ return k!==d.poseBase; })));
+    d.formOrder=[0].concat(shuffled([1,2,3,4,5,6]));
+  }
+  d.poseStyle=d.poseOrder[Math.floor(t/7)%d.poseOrder.length];
+  d.formation=d.formOrder[Math.floor(t/8)%d.formOrder.length];
+  var others=d.saved.filter(function(sv){ return sv.q!==d.p; });
+  others.forEach(function(sv,i){
+    var u=sv.q.mesh.userData, home=u.danceTarget; if(!home) return;
+    var spot=d.formation===0?home:formationSpot(d.formation,i,others.length,t);
+    if(!u.cur||u.curScene!==d){ u.cur={x:spot.x,z:spot.z}; u.curScene=d; }
+    var fk=Math.min(1,dt*2.6);
+    u.cur.x+=(spot.x-u.cur.x)*fk; u.cur.z+=(spot.z-u.cur.z)*fk;
+    u.cur.rotY=spot.rotY;
+  });
   var _remain=Math.max(0,Math.ceil(d.dur/1000-t));
   $("timer").textContent="00:"+String(_remain).padStart(2,"0");
   $("timer").className="";
@@ -6635,7 +6836,7 @@ function updateDanceScene(now,dt){
       };
       return;
     }
-    var tg=q.mesh.userData.danceTarget; if(!tg) return;
+    var tg=q.mesh.userData.cur; if(!tg) return;
     q.mesh.position.x=sv.pos.x+(tg.x-sv.pos.x)*mixK;
     q.mesh.position.z=sv.pos.z+(tg.z-sv.pos.z)*mixK;
     if(d.poseStyle>=5&&!moving){ var roff=q.mesh.userData.danceOffset||{x:0,z:0,rot:0};
@@ -6798,13 +6999,20 @@ function updateDanceScene(now,dt){
     tx=d.p.mesh.position.x; ty=2.2; tz=d.p.mesh.position.z;
     ang=Math.sin(t*0.55)*0.72; rad=19; h=7.5; fov=46;
   }
-  if(camera.aspect<0.75){ rad*=1.3; fov+=10; } /* portrait: mundur, kerumunan utuh */
+  var roll=0;
+  if(focus!=="star"||t>=(d.starWalk||5.2)){
+    if(move==="sweep"){ ang=Math.sin((t-d.gather)*0.35)*0.2; tx+=Math.sin((t-d.gather)*0.7)*9; }
+    else if(move==="catwalk"){ ang=Math.sin(t*0.4)*0.18; }
+    else if(move==="tilt"){ roll=Math.sin(t*1.9)*0.16; }
+  }
+  if(camera.aspect<0.75){ rad*=(move==="closeup"?1.1:1.3); fov+=(move==="closeup"?5:10); } /* portrait: mundur, kerumunan utuh */
   var wantPos=new THREE.Vector3(tx+Math.sin(ang)*rad,h,tz+Math.cos(ang)*rad);
   var wantLook=new THREE.Vector3(tx,ty,tz);
   var ck=1-Math.exp(-dt*(move==="zoomFast"?5.2:2.6));
   camPos.lerp(wantPos,ck); camLook.lerp(wantLook,ck);
   camera.position.copy(camPos);
   camera.lookAt(camLook);
+  if(roll) camera.rotateZ(roll);
   camera.fov=fov; camera.updateProjectionMatrix();
 }
 function endDanceScene(now){
@@ -6925,8 +7133,10 @@ function updateCamera(now, dt){
       if(djSlots.some(Boolean) && Math.random()<0.18){
         var _dj2=djSlots.find(Boolean);
         setShot("dj",rnd(9000,12000),_dj2.p);
-      }else setShot(pick(["wide","wide","wide","wide","doll"]),
-        rnd(10000,15000));
+      }else if(stageStar && Math.random()<0.3){
+        setShot("star",rnd(7000,9000),stageStar);
+      }else setShot(pick(["wide","wide","doll","sisi","atas","rendah","putar"]),
+        rnd(8000,12000));
     }else if(djSlots.some(Boolean) && Math.random()<0.45){
       var _dj=djSlots.find(Boolean);
       setShot("dj",rnd(3800,5200),_dj.p);
@@ -6989,6 +7199,16 @@ function updateCamera(now, dt){
     camTargetPos.set(clamp(p.x+(p.x>0?-7.5:7.5),-13.5,13.5),
       giant?11:8, p.z+(giant?24:17.5));
     camTargetLook.set(p.x,giant?3:1.5,p.z-2.5);
+  }else if(camShot==="star" && stageStar){
+    camTargetPos.set(Math.sin(now*0.0004)*6,5.5,-21); camTargetLook.set(0,3,-36);
+  }else if(camShot==="sisi"){
+    camTargetPos.set(15,9,-8+Math.sin(now*0.00025)*12); camTargetLook.set(-4,1,-23);
+  }else if(camShot==="atas"){
+    camTargetPos.set(Math.sin(now*0.0002)*6,30,2); camTargetLook.set(0,0,-23);
+  }else if(camShot==="rendah"){
+    camTargetPos.set(Math.sin(now*0.0003)*11,4.5,-8); camTargetLook.set(0,2.5,-30);
+  }else if(camShot==="putar"){
+    camTargetPos.set(Math.sin(now*0.00022)*15,13,-18+Math.cos(now*0.00022)*30); camTargetLook.set(0,2,-22);
   }else{
     if(camera.aspect<0.75){ camTargetPos.set(0,21,73); camTargetLook.set(0,2,-8); }
     else { camTargetPos.set(0,17.5,64); camTargetLook.set(0,2,-2); }
@@ -7020,6 +7240,7 @@ function updatePlayer(p, now, dt){
   p.mesh.scale.set(p.scaleCur,p.scaleCur,p.scaleCur);
   if(p.entering) return; /* antre/berjalan masuk lewat pintu tiket */
   p.state="ready"; p.waiting=false;
+  if(p.onStar){ animateStar(p,now); return; }
   if(p.onDJ){
     var dbounce=Math.abs(Math.sin(now*0.007+p.phase));
     var dslotX=p.djSlot===0?-10.85:-7.15;
@@ -7104,6 +7325,7 @@ function updateGame(now){
     setPhaseUI(); updateAliveBox();
   }
   updateBigGiftStage(now);
+  updateStar();
   updateConcertMusic();
   updateSawerBalloons(now,0.016);
   updateDJBooth(now,0.016);
@@ -7145,6 +7367,7 @@ function frame(){
   lastFrame=now;
   try{
     updateVillageTraffic(now,dt); /* mobil lewat di jalan perkampungan */
+    syncMusic();
     if(danceScene){ updateSawerBalloons(now,dt); updateDJBooth(now,dt); updateDanceScene(now,dt); renderer.render(scene,camera); return; }
     updateDollMC(now,dt,false); /* MC pegang mic, menoleh, melambai */
     guards.forEach(function(g,i){
@@ -7695,6 +7918,7 @@ function bindToggle(id,get,set){
     this.setAttribute("aria-pressed",v?"true":"false");
   });
 }
+galInit();
 bindToggle("tgMusic",function(){ return musicOn; },
   function(v){ musicOn=v; setMusicLevel();
     if(!v) stopDanceMusic();
